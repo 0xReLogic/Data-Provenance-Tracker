@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"context"
 	"log"
 	"os"
 	"strings"
@@ -29,10 +30,12 @@ func main() {
 		storagePath   string
 		metadataKey   string
 		metadataValue string
+		storageBackend string
+		dsn            string
 	)
 
 	// Register commands
-	flag.StringVar(&command, "command", "", "Command to execute: register-source, track-transformation, register-output, export-graph, import-graph, get-lineage, get-impact")
+	flag.StringVar(&command, "command", "", "Command to execute: register-source, track-transformation, register-output, export-graph, export-dot, import-graph, get-lineage, get-impact")
 	flag.StringVar(&sourceFile, "source-file", "", "Path to source file (for register-source)")
 	flag.StringVar(&sourceName, "source-name", "", "Name of the source (for register-source)")
 	flag.StringVar(&operation, "operation", "", "Operation type (for track-transformation)")
@@ -45,6 +48,8 @@ func main() {
 	flag.StringVar(&storagePath, "storage-path", ".provenance", "Path to storage directory")
 	flag.StringVar(&metadataKey, "metadata-key", "", "Metadata key (for adding individual metadata)")
 	flag.StringVar(&metadataValue, "metadata-value", "", "Metadata value (for adding individual metadata)")
+	flag.StringVar(&storageBackend, "storage-backend", "file", "Storage backend: file or postgres")
+	flag.StringVar(&dsn, "dsn", "", "Postgres DSN (fallback to PROVENANCE_PG_DSN env var)")
 
 	flag.Parse()
 
@@ -56,9 +61,24 @@ func main() {
 	}
 
 	// Create storage
-	s, err := storage.NewFileStorage(storagePath)
-	if err != nil {
-		log.Fatalf("Failed to create storage: %v", err)
+	var s storage.Storage
+	var err error
+	switch strings.ToLower(storageBackend) {
+	case "file":
+		s, err = storage.NewFileStorage(storagePath)
+		if err != nil { log.Fatalf("Failed to create file storage: %v", err) }
+	case "postgres":
+		if dsn == "" {
+			dsn = os.Getenv("PROVENANCE_PG_DSN")
+		}
+		if dsn == "" {
+			log.Fatalf("Postgres DSN not provided. Use -dsn or set PROVENANCE_PG_DSN")
+		}
+		ps, perr := storage.NewPostgresStorage(context.Background(), dsn)
+		if perr != nil { log.Fatalf("Failed to create postgres storage: %v", perr) }
+		s = ps
+	default:
+		log.Fatalf("Unknown storage backend: %s", storageBackend)
 	}
 	defer s.Close()
 
@@ -171,6 +191,18 @@ func main() {
 		}
 		fmt.Printf("Exported graph to %s\n", outputFile)
 
+	case "export-dot":
+		if outputFile == "" {
+			fmt.Println("Error: output-file is required for export-dot command")
+			printUsage()
+			os.Exit(1)
+		}
+		dot := graph.ExportDOT(t.GetGraph())
+		if err := os.WriteFile(outputFile, []byte(dot), 0644); err != nil {
+			log.Fatalf("Failed to write DOT file: %v", err)
+		}
+		fmt.Printf("Exported DOT to %s\n", outputFile)
+
 	case "import-graph":
 		if graphFile == "" {
 			fmt.Println("Error: graph-file is required for import-graph command")
@@ -240,14 +272,18 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println("Usage:")
-	fmt.Println("  provenance -command=register-source -source-name=<name> [-source-file=<file>] [-metadata=<json-file>]")
-	fmt.Println("  provenance -command=track-transformation -operation=<operation> -parent-ids=<id1,id2,...> [-metadata=<json-file>]")
-	fmt.Println("  provenance -command=register-output -output-name=<name> -parent-ids=<id> [-output-file=<file>] [-metadata=<json-file>]")
-	fmt.Println("  provenance -command=export-graph -output-file=<file>")
-	fmt.Println("  provenance -command=import-graph -graph-file=<file>")
-	fmt.Println("  provenance -command=get-lineage -node-id=<id>")
-	fmt.Println("  provenance -command=get-impact -node-id=<id>")
-	fmt.Println("\nFlags:")
-	flag.PrintDefaults()
+    fmt.Println("Usage:")
+    fmt.Println("  provenance -command=register-source -source-name=<name> [-source-file=<file>] [-metadata=<json-file>]")
+    fmt.Println("  provenance -command=track-transformation -operation=<operation> -parent-ids=<id1,id2,...> [-metadata=<json-file>]")
+    fmt.Println("  provenance -command=register-output -output-name=<name> -parent-ids=<id> [-output-file=<file>] [-metadata=<json-file>]")
+    fmt.Println("  provenance -command=export-graph -output-file=<file>")
+    fmt.Println("  provenance -command=export-dot -output-file=<file>")
+    fmt.Println("  provenance -command=import-graph -graph-file=<file>")
+    fmt.Println("  provenance -command=get-lineage -node-id=<id>")
+    fmt.Println("  provenance -command=get-impact -node-id=<id>")
+    fmt.Println("\nFlags:")
+    fmt.Println("  -storage-backend=file|postgres (default: file)")
+    fmt.Println("  -storage-path=<dir> (for file backend, default: .provenance)")
+    fmt.Println("  -dsn=<postgres-dsn> (for postgres backend; can use PROVENANCE_PG_DSN env var)")
+    flag.PrintDefaults()
 }
